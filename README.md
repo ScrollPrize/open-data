@@ -164,6 +164,35 @@ All IDs follow a UTC datetime-based format: `YYYYMMDDhhmmss`
 An [OME-ZARR](https://ngff.openmicroscopy.org/latest/) volume is a cloud-optimized, chunked, multi-resolution representation of 3D volumetric data. Volumes are stored in a hierarchical directory structure with multiple resolution levels for efficient access. Each level (with level 0 being the highest resolution) is stored in its own subdirectory which itself represents a self-contained [zarr](https://zarr.readthedocs.io/en/stable/) array. Volume data is usually stored with 8-bit intensities in
 128^3 voxel chunks (a trade-off between reasonable interactive access speeds and storage concerns).
 
+#### A full-resolution XY slice of PHerc0343P
+
+A single incompatible object can interrupt an entire slice read (see
+[issue #9](https://github.com/ScrollPrize/open-data/issues/9)). To inspect the
+rest of the slice on scan `20250521134555`, run the following from the repository root.
+
+```sh
+uv run examples/pherc0343p_slice.py 1800
+```
+
+The argument is a zero-based **z** index. The example lists the corresponding
+level-0 slab anonymously and requests just one XY plane per compatible chunk
+(16 KiB out of 2 MiB for this uncompressed, C-order array). It saves a PNG
+preview and a full-resolution NumPy archive in the working directory.
+
+```python
+import numpy as np
+
+with np.load("PHerc0343P-z1800.npz") as result:
+    xy = np.ma.array(result["data"], mask=result["invalid"])  # [y, x]
+    print(xy.shape, xy.count(), result["skipped_keys"])
+```
+
+Keep the mask with the pixels. Orange areas in the preview correspond to
+present objects with an unexpected byte count. Their stored zeros are
+placeholders. Absent chunks retain the array's declared zero fill and stay
+unmasked. The example stops on request errors or an unexpected encoding.
+It cannot detect damage that preserves the expected byte count.
+
 #### TIFF Stacks
 
 Volumes and Segments might be exported as traditional TIFF stacks (usually 8 bit). These are stored as a series of 2D TIFF images in a directory. Each image represents a slice of the 3D volume or segment.

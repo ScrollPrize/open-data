@@ -6,64 +6,117 @@
 #     "fsspec>=2023.1.0",
 #     "s3fs>=2023.1.0",
 #     "matplotlib>=3.7.0",
-#     "tifffile>=2023.7.0",
 #     "numpy>=1.24.0",
-#     "imagecodecs"
+#     "pillow>=9.0.0",
 # ]
 # ///
-"""
-Example script for accessing Vesuvius Challenge open data from S3.
+"""Read a CT overview and a full-depth surface patch from PHerc0211.
 
-This script demonstrates how to:
-- Access OME-ZARR volumes from S3
-- Read different resolution levels
-- Visualize volume slices
-- Read TIFF surface volumes from segments
-
-Run with: uv run examples/zarr_volume_access.py
+Run with: uv run examples/zarr_volume_access.py --xy 480 96
 """
 
-import zarr
+import argparse
+
 import fsspec
 import matplotlib.pyplot as plt
-import tifffile
+import numpy as np
+import zarr
+from matplotlib.patches import Rectangle
+from PIL import Image
 
-# Configure S3 file system access
-s3 = fsspec.filesystem('s3', anon=True)  # Public bucket; set anon=False if using credentials
+SCROLL = "s3://vesuvius-challenge-open-data/PHerc0211"
+SCAN = f"{SCROLL}/volumes/20250821151803-9.362um-1.2m-113keV-masked.zarr"
+SEGMENT = f"{SCROLL}/segments/20261028201525-crop1711-lines123-v9"
+SOURCE = "9.362um-1.2m-113keV-volume-20250821151803"
+SURFACE = f"{SEGMENT}/surface-volumes/{SOURCE}.zarr"
+PREVIEW = (
+    f"{SEGMENT}/ink-detection/downsampled/PHerc0211-20261028201525-{SOURCE}"
+    "-20261128161652-reader-v4-tile384-stride192-ds8.jpg"
+)
+SCALE = 8  # This published ds8 preview is downsampled in the two surface axes.
+SIZE = 32  # Width and height in preview pixels.
 
-# Open an OME-ZARR volume from S3
-store = s3.get_mapper('s3://vesuvius-challenge-open-data/PHerc0332/volumes/20231201141544-3.240um-70keV-masked.zarr/')
-root = zarr.open(store, mode='r')
 
-# Access data at different resolution levels
-level_0 = root['0']  # Highest resolution (full size)
-level_1 = root['1']  # 2x downsampled
-level_2 = root['2']  # 4x downsampled
+def read_patch(surface, preview, x, y):
+    """Map a top-left preview pixel (x, y) to a [depth, row, column] patch."""
+    height, width = preview.shape
+    if surface.shape[1:] != (height * SCALE, width * SCALE):
+        raise ValueError("Expected a ds8 preview matching the surface dimensions")
+    if not (0 <= x <= width - SIZE and 0 <= y <= height - SIZE):
+        raise ValueError(f"Choose x in 0..{width - SIZE} and y in 0..{height - SIZE}")
+    row, col = y * SCALE, x * SCALE
+    side = SIZE * SCALE
+    return surface[:, row : row + side, col : col + side]
 
-print(f"Level 0 shape: {level_0.shape}")  # [z, y, x]
-print(f"Level 1 shape: {level_1.shape}")
-print(f"Level 2 shape: {level_2.shape}")
 
-# Read a slice from level 1 (good balance of speed and detail)
-slice_data = level_1[1000, :, :]
+def plot_patch(preview, patch, x, y):
+    fig = plt.figure(figsize=(10, 6), layout="constrained")
+    grid = fig.add_gridspec(2, 4, height_ratios=[1.15, 1])
+    overview = fig.add_subplot(grid[0, :])
+    overview.imshow(preview, cmap="gray", vmin=0, vmax=255)
+    # Integer image coordinates are pixel centres.
+    box = Rectangle(
+        (x - 0.5, y - 0.5), SIZE, SIZE, fill=False, edgecolor="gold", linewidth=1.5
+    )
+    overview.add_patch(box)
+    overview.set_title(f"PHerc0211   /   Reader v4 prediction   /   ds8 origin ({x}, {y})")
+    crop = fig.add_subplot(grid[1, 0])
+    crop.imshow(
+        preview[y : y + SIZE, x : x + SIZE],
+        cmap="gray", vmin=0, vmax=255, interpolation="nearest",
+    )
+    crop.set_title("Prediction")
+    crop.set_axis_off()
+    for col, depth in enumerate((7, 14, 21), start=1):
+        ax = fig.add_subplot(grid[1, col])
+        ax.imshow(patch[depth], cmap="gray", vmin=0, vmax=255)
+        ax.set_title(f"Surface layer {depth}")
+        ax.set_axis_off()
+    fig.savefig("surface_layer.png", dpi=150)
+    return fig
 
-# Visualize the slice
-plt.figure(figsize=(10, 10))
-plt.imshow(slice_data, cmap='gray')
-plt.title('Slice 1000 from Level 1')
-plt.axis('off')
-plt.savefig('volume_slice.png', dpi=150, bbox_inches='tight')
-print("Saved volume_slice.png")
-plt.show()
 
-# For segment surface volumes (TIFF stacks), you can use tifffile:
-# Read a specific layer from a surface volume
-with s3.open('s3://vesuvius-challenge-open-data/PHerc0139/segments/20250731185658-z_dbg_gen_09900/surface-volumes/9.362um-1.2m-113keV-volume-20250728140407.tifs/00.tif', 'rb') as f:
-    layer_0 = tifffile.imread(f)
-    plt.figure(figsize=(10, 10))
-    plt.imshow(layer_0, cmap='gray')
-    plt.title('Surface layer 0')
-    plt.axis('off')
-    plt.savefig('surface_layer.png', dpi=150, bbox_inches='tight')
-    print("Saved surface_layer.png")
-    plt.show()
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--xy", type=int, nargs=2, default=(480, 96), metavar=("X", "Y"),
+        help="Top-left pixel of a 32 by 32 window on the ds8 prediction",
+    )
+    parser.add_argument("--no-show", action="store_true", help="Only save the files")
+    args = parser.parse_args()
+    x, y = args.xy
+    s3 = fsspec.filesystem("s3", anon=True)
+    with s3.open(PREVIEW, "rb") as stream:
+        preview = np.asarray(Image.open(stream).convert("L"))
+    surface = zarr.open_array(s3.get_mapper(f"{SURFACE}/0"), mode="r")
+    try:
+        patch = read_patch(surface, preview, x, y)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    blank = np.count_nonzero(~patch.any(axis=0))
+    if blank:
+        print(f"Note: {blank} pixels are zero at every depth. These may be fill or padding.")
+    np.save("surface_patch.npy", patch)
+    print(f"Saved surface_patch.npy {patch.shape} {patch.dtype} at ds8 ({x}, {y})")
+    plot_patch(preview, patch, x, y)
+
+    # The scan is in scanner coordinates. This overview is not a registration
+    # of the selected surface patch to a particular CT slice.
+    root = zarr.open_group(s3.get_mapper(SCAN), mode="r")
+    for level in ("0", "1", "5"):
+        print(f"Level {level} shape: {root[level].shape}")
+    volume = root["5"]
+    z = volume.shape[0] // 2
+    fig, ax = plt.subplots(figsize=(5, 5), layout="constrained")
+    ax.imshow(volume[z, :, :], cmap="gray")
+    ax.set_title(f"PHerc0211   /   CT level 5   /   slice {z}")
+    ax.set_axis_off()
+    fig.savefig("volume_slice.png", dpi=150)
+    print("Saved surface_layer.png and volume_slice.png")
+    if not args.no_show:
+        plt.show()
+
+
+if __name__ == "__main__":
+    main()

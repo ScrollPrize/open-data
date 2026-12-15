@@ -205,56 +205,64 @@ Start from the Registry landing page: https://registry.opendata.aws/vesuvius-cha
 
 ### Python S3 Zarr access
 
-To access OME-ZARR volumes directly from S3 using Python, you can use the `zarr` library along with `fsspec` for remote file system access.
-
-**Runnable example:** See [`zarr_volume_access.py`](examples/zarr_volume_access.py) which can be run with:
+Start with an ink prediction and inspect the underlying surface layers without
+downloading an entire surface volume. The [Python example](examples/zarr_volume_access.py)
+uses anonymous S3 access and the PHerc0211 segment `20261028201525-crop1711-lines123-v9`.
 
 ```bash
-uv run examples/zarr_volume_access.py
+uv run examples/zarr_volume_access.py --xy 480 96 --no-show
 ```
 
-If you do not use `uv`, install the dependencies listed at the top of `examples/zarr_volume_access.py` and run `python examples/zarr_volume_access.py`.
+Omit `--no-show` to open the plots. Without `uv`, install the dependencies at the
+top of the script and use `python examples/zarr_volume_access.py` with the same arguments.
+
+![A box on the PHerc0211 Reader v4 prediction and its crop beside surface layers 7, 14 and 21](examples/pherc0211_patch.jpg)
+
+*Example output from [Vesuvius Challenge open data](#citation), cropped and
+assembled from the Reader v4 prediction and CT surface layers
+([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)).*
+
+Choose the top-left pixel of a 32 × 32 window on the overview in `surface_layer.png`.
+Use **x** (column, 0–718) first, then **y** (row, 0–183), starting at zero in the
+top left. The preview shows predicted ink intensities. Treat it as a guide when choosing a patch.
+
+This preview has one pixel per 8 × 8 level-0 surface pixels. For example,
+`--xy 480 96` selects `surface[:, 768:1024, 3840:4096]` in **depth, row, column**
+order. All 28 layers fit in four chunks for this aligned window (1.75 MiB of
+array data). The full surface is 28 × 1720 × 6000. Other windows can span more chunks.
+
+- `surface_patch.npy` holds the original `uint8` values at all depths. Pixels that
+  are zero at every depth can be padding or fill near the segment boundary.
+- `surface_layer.png` compares the selected prediction with three layers.
+- `volume_slice.png` gives a separate overview of the parent CT scan. Its
+  scanner coordinates differ from the flattened surface coordinates.
+
+Every run writes the same filenames in the current directory. The saved
+patch can be inspected with NumPy.
 
 ```python
-import zarr
+import numpy as np
+
+patch = np.load("surface_patch.npy")
+print(patch.shape)  # (28, 256, 256)
+profile = patch[:, 128, 128]  # Intensity at one surface pixel across all depths
+```
+
+To read just the scan, select a pyramid level before slicing. Level 0 is full
+resolution. Level 5 gives a small overview of this scan.
+
+```python
 import fsspec
-import matplotlib.pyplot as plt
+import zarr
 
-# Configure S3 file system access
-s3 = fsspec.filesystem('s3', anon=True)  # Public bucket; set anon=False if using credentials
-
-# Open an OME-ZARR volume from S3
-store = s3.get_mapper('s3://vesuvius-challenge-open-data/PHerc0332/volumes/20231201141544-3.240um-70keV-masked.zarr/')
-root = zarr.open(store, mode='r')
-
-# Access data at different resolution levels
-level_0 = root['0']  # Highest resolution (full size)
-level_1 = root['1']  # 2x downsampled
-level_2 = root['2']  # 4x downsampled
-
-print(f"Level 0 shape: {level_0.shape}")  # [z, y, x]
-print(f"Level 1 shape: {level_1.shape}")
-print(f"Level 2 shape: {level_2.shape}")
-
-# Read a slice from level 1 (good balance of speed and detail)
-slice_data = level_1[2000, :, :]
-
-# Visualize the slice
-plt.figure(figsize=(10, 10))
-plt.imshow(slice_data, cmap='gray')
-plt.title('Slice 1000 from Level 1')
-plt.axis('off')
-plt.show()
-
-# For segment surface volumes (TIFF stacks), you can use tifffile:
-import tifffile
-
-# Read a specific layer from a surface volume
-with s3.open('s3://vesuvius-challenge-open-data/PHerc0139/segments/20250731185658-z_dbg_gen_09900/surface-volumes/9.362um-1.2m-113keV-volume-20250728140407.tifs/00.tif', 'rb') as f:
-    layer_0 = tifffile.imread(f)
-    plt.imshow(layer_0, cmap='gray')
-    plt.title('Surface layer 0')
-    plt.show()
+s3 = fsspec.filesystem("s3", anon=True)
+store = s3.get_mapper(
+    "s3://vesuvius-challenge-open-data/PHerc0211/volumes/"
+    "20250821151803-9.362um-1.2m-113keV-masked.zarr"
+)
+root = zarr.open_group(store, mode="r")
+volume = root["5"]
+slice_data = volume[volume.shape[0] // 2, :, :]  # [z, y, x]
 ```
 
 ## Support and Citation
